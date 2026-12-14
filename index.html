@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>繫泊系統分析 Mooring Analysis — 懸鏈線靜力與環境載荷平衡</title>
+<style>
+:root{--bg:#07131f;--card:#0d2033;--card2:#10283f;--ink:#e8f2fa;--mut:#93aec4;--acc:#ffb454;--acc2:#39c2d7;--bad:#ff6b6b;--good:#51d88a;--line:#1d3a54}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(180deg,#050e18,#0a1c2e);color:var(--ink);font-family:"PingFang TC","Microsoft JhengHei",system-ui,sans-serif;line-height:1.55}
+header{padding:22px 16px 6px;max-width:1180px;margin:auto}
+h1{margin:0;font-size:clamp(22px,4.5vw,34px)}h1 .en{color:var(--acc2);font-size:.62em;display:block;letter-spacing:.14em;text-transform:uppercase}
+.sub{color:var(--mut);max-width:880px;margin:8px 0 0}
+main{max-width:1180px;margin:auto;padding:14px 16px 30px;display:grid;gap:14px}
+.grid{display:grid;gap:14px}@media(min-width:900px){.grid{grid-template-columns:1.5fr 1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.card h2{margin:0 0 10px;font-size:17px;color:var(--acc)}
+canvas{width:100%;height:auto;display:block;background:#081a2b;border-radius:10px;border:1px solid var(--line)}
+.ctl{display:grid;grid-template-columns:132px 1fr 78px;align-items:center;gap:8px;margin:7px 0;font-size:14px}
+.ctl output{text-align:right;color:var(--acc2);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc)}select{background:var(--card2);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+button{background:var(--card2);color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:8px 13px;cursor:pointer;font-size:14px}
+button:hover{border-color:var(--acc)}button.on{background:var(--acc);color:#221503;font-weight:700}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:9px;margin-top:10px}
+.kpi{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:9px 11px}
+.kpi b{display:block;font-size:19px;color:var(--acc2);font-variant-numeric:tabular-nums}.kpi span{font-size:12px;color:var(--mut)}
+table{width:100%;border-collapse:collapse;font-size:13.5px;font-variant-numeric:tabular-nums}
+th,td{padding:5px 6px;border-bottom:1px solid var(--line);text-align:right}th:first-child,td:first-child{text-align:left}
+.bar{height:9px;background:#0a1a2a;border-radius:5px;overflow:hidden;min-width:64px}.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--acc2),var(--acc))}
+.warn{color:var(--bad);font-weight:700}.ok{color:var(--good);font-weight:700}
+.note{color:var(--mut);font-size:13px}
+footer{max-width:1180px;margin:auto;padding:0 16px 34px;color:var(--mut);font-size:12.5px}
+</style>
+</head>
+<body>
+<header>
+<h1><span class="en">Mooring Analysis · Catenary Statics</span>繫泊系統分析</h1>
+<p class="sub">多點繫泊浮體（半潛式平台／FPSO 式佈置）：每條纜索以懸鏈線靜力求解——給定水中重量 w、長度 L、導纜孔高度 h 與水平跨距 X，反解水平張力 H（含觸地段與全懸垂兩種狀態，可選軸向彈性 EA）——再以二維牛頓法求浮體在環境載荷下的平衡偏移與各纜張力分布。拉大環境力，看迎風纜如何吃緊、背風纜如何鬆弛觸地。</p>
+</header>
+<main>
+<div class="grid">
+<section class="card">
+<h2>佈置俯視圖（錨點／纜索／浮體偏移）</h2>
+<canvas id="plan" width="820" height="560" aria-label="繫泊佈置俯視圖"></canvas>
+<div class="kpis">
+<div class="kpi"><b id="kOff">–</b><span>平衡偏移 (m)</span></div>
+<div class="kpi"><b id="kMaxT">–</b><span>最大纜張力 (kN)</span></div>
+<div class="kpi"><b id="kSF">–</b><span>安全係數 MBL/T<sub>max</sub></span></div>
+<div class="kpi"><b id="kPre">–</b><span>預張力（無環境力）(kN)</span></div>
+<div class="kpi"><b id="kRes">–</b><span>力平衡殘差 (kN)</span></div>
+<div class="kpi"><b id="kStiff">–</b><span>系統水平剛度 (kN/m)</span></div>
+</div>
+</section>
+<section class="card">
+<h2>環境載荷</h2>
+<div class="ctl"><label for="envF">環境合力</label><input id="envF" type="range" min="0" max="6000" step="50" value="1800"><output id="envFV"></output></div>
+<div class="ctl"><label for="envDir">作用方向（去向）</label><input id="envDir" type="range" min="0" max="360" step="5" value="45"><output id="envDirV"></output></div>
+<div class="btns">
+<button data-preset="calm">平靜</button><button data-preset="ops">作業海況</button>
+<button data-preset="storm">暴風</button><button data-preset="survival">生存海況</button>
+</div>
+<h2 style="margin-top:14px">系統參數</h2>
+<div class="ctl"><label for="depth">導纜孔高 h</label><input id="depth" type="range" min="60" max="800" step="10" value="400"><output id="depthV"></output></div>
+<div class="ctl"><label for="lineL">纜長 L</label><input id="lineL" type="range" min="500" max="2200" step="20" value="1100"><output id="lineLV"></output></div>
+<div class="ctl"><label for="anchorR">錨泊半徑</label><input id="anchorR" type="range" min="400" max="2000" step="10" value="950"><output id="anchorRV"></output></div>
+<div class="ctl"><label for="wgt">水中重量 w</label><input id="wgt" type="range" min="0.4" max="4" step="0.1" value="1.8"><output id="wgtV"></output></div>
+<div class="ctl"><label for="nlines">纜索數</label><select id="nlines"><option>4</option><option>6</option><option selected>8</option><option>12</option></select><output></output></div>
+<div class="ctl"><label for="mbl">最小破斷力 MBL</label><input id="mbl" type="range" min="2000" max="16000" step="250" value="8000"><output id="mblV"></output></div>
+<div class="btns"><button id="btnElastic">軸向彈性 EA：關</button></div>
+<p class="note">懸鏈線參數 a=H/w。觸地狀態：懸垂長 s=√(h²+2ah)、懸垂跨距 a·asinh(s/a)、其餘長度躺臥海床；全懸垂狀態由 √(L²−h²)=2a·sinh(X/2a) 描述。跨距 X(H) 單調遞增，故以二分法反解 H 至機器精度。開啟彈性時以 L<sub>eff</sub>=L(1+T̄/EA)（EA=800 MN，錨鏈量級）定點迭代。</p>
+</section>
+</div>
+<section class="card">
+<h2>最受力纜索側視剖面（懸鏈線形狀）</h2>
+<canvas id="profile" width="1120" height="330" aria-label="懸鏈線剖面"></canvas>
+<p class="note" id="profNote"></p>
+</section>
+<section class="card">
+<h2>各纜張力分布</h2>
+<table><thead><tr><th>纜索</th><th>方位角 (°)</th><th>跨距 X (m)</th><th>水平張力 H (kN)</th><th>導纜孔張力 (kN)</th><th>觸地長 (m)</th><th>利用率 T/MBL</th><th></th></tr></thead>
+<tbody id="lineBody"></tbody></table>
+<p class="note">平衡求解：殘差 R(δ)=Σ<sub>i</sub> H<sub>i</sub>(δ)·û<sub>i</sub> + F<sub>env</sub> = 0，û<sub>i</sub> 為浮體指向錨點之單位向量；以數值雅可比牛頓法＋步長阻尼迭代至 |R|&lt;10<sup>−6</sup>·|F|。靜力分析未含波浪頻運動、低頻漂移共振、纜索拖曳與海床摩擦——實際設計須依 API RP 2SK／DNV-OS-E301 做動態分析與完整性檢核（含單纜斷裂工況）。</p>
+</section>
+</main>
+<footer>
+<p><strong>免責聲明 Disclaimer：</strong>本網站為非營利教育用途之教學模擬，懸鏈線靜力、環境合力與安全係數皆為示意／教學模型之近似，不構成任何繫泊系統設計、完整性評估或作業決策依據。Approximations are illustrative teaching models only.</p>
+</footer>
+<script>
+'use strict';
+const D2R=Math.PI/180;
+/* ---------- catenary core ----------
+   Line: submerged weight w (N/m), unstretched length L (m), fairlead height
+   above seabed h (m), horizontal span X (m) anchor->fairlead.
+   spanForH: X as a function of horizontal tension H (monotone increasing).
+   Touchdown regime (suspended length s<=L): s=sqrt(h^2+2ah), X=a asinh(s/a)+(L-s)
+   Fully suspended: X=2a asinh( sqrt(L^2-h^2)/(2a) ), a=H/w.            */
+function spanForH(H,w,L,h){
+  if(H<=0)return Math.max(0,L-h);
+  const a=H/w;
+  const s=Math.sqrt(h*h+2*a*h);
+  if(s<=L)return a*Math.asinh(s/a)+(L-s);
+  const d2=L*L-h*h;
+  if(d2<=0)return 0;
+  return 2*a*Math.asinh(Math.sqrt(d2)/(2*a));
+}
+function catenarySolve(o){
+  /* o:{w,L,h,X,EA?} all SI. Returns tensions (N), geometry, regime. */
+  const w=o.w,h=o.h,X=o.X;
+  let L=o.L,elastic=!!(o.EA&&isFinite(o.EA));
+  let sol=null;
+  for(let pass=0;pass<(elastic?10:1);pass++){
+    sol=solveInextensible(w,L,h,X);
+    if(!elastic)break;
+    const Tmean=0.5*(sol.Ttop+sol.Tanchor);
+    const Lnew=o.L*(1+Tmean/o.EA);
+    if(Math.abs(Lnew-L)<1e-7){L=Lnew;break;}
+    L=Lnew;
+  }
+  sol.Leff=L;sol.stretch=L-o.L;
+  return sol;
+}
+function solveInextensible(w,L,h,X){
+  const Xmin=Math.max(0,L-h), Xmax=Math.sqrt(Math.max(0,L*L-h*h));
+  if(X<=Xmin+1e-9){
+    /* slack: line hangs vertically, excess on seabed, H~0 */
+    return {H:0,Ttop:w*h,Tanchor:0,suspended:h,grounded:L-h,angleTop:90,
+      regime:'slack',feasible:true,X,Xmin,Xmax};
+  }
+  if(X>=Xmax){
+    /* geometrically taut: report at near-straight limit */
+    const H=w*1e7;
+    const Ttop=Math.hypot(H,w*L*0.5);
+    return {H,Ttop,Tanchor:Ttop,suspended:L,grounded:0,angleTop:Math.atan2(h,X)/D2R,
+      regime:'taut',feasible:false,X,Xmin,Xmax};
+  }
+  /* bisection on H: spanForH monotone */
+  let lo=0,hi=w*Math.max(h,L);
+  while(spanForH(hi,w,L,h)<X&&hi<1e13)hi*=2;
+  for(let i=0;i<200;i++){
+    const mid=0.5*(lo+hi);
+    if(spanForH(mid,w,L,h)<X)lo=mid;else hi=mid;
+  }
+  const H=0.5*(lo+hi),a=H/w;
+  const sTouch=Math.sqrt(h*h+2*a*h);
+  let Ttop,Tanchor,suspended,grounded,regime,Vtop;
+  if(sTouch<=L){
+    regime='touchdown';suspended=sTouch;grounded=L-sTouch;
+    Vtop=w*suspended;Ttop=Math.hypot(H,Vtop);Tanchor=H;
+  }else{
+    regime='suspended';suspended=L;grounded=0;
+    const t=X/(2*a),m=Math.atanh(Math.min(0.999999,h/L));
+    const sTop=a*Math.sinh(m+t),sAnch=a*Math.sinh(m-t);
+    Vtop=w*sTop;Ttop=Math.hypot(H,Vtop);Tanchor=Math.hypot(H,w*sAnch);
+  }
+  return {H,Ttop,Tanchor,suspended,grounded,regime,feasible:true,X,Xmin,Xmax,
+    angleTop:Math.atan2(Vtop,H)/D2R,a};
+}
+/* points along the line for plotting: x from anchor(0) to fairlead(X), z height.
+   Uses catenary shape; grounded part lies on seabed. */
+function catenaryPoints(o,sol,n){
+  n=n||60;const pts=[];const w=o.w,h=o.h,X=o.X,L=sol.Leff||o.L;
+  if(sol.regime==='slack'||sol.H<=0){
+    pts.push([0,0],[Math.max(0,X-2),0],[X,h]);return pts;
+  }
+  const a=sol.H/w;
+  if(sol.regime==='touchdown'){
+    const xg=sol.grounded; /* grounded length along seabed from anchor */
+    for(let i=0;i<=n;i++){
+      const x=X*i/n;
+      if(x<=xg)pts.push([x,0]);
+      else{const xs=x-xg;pts.push([x,a*(Math.cosh(xs/a)-1)]);}
+    }
+  }else{
+    const t=X/(2*a),m=Math.atanh(Math.min(0.999999,h/L));
+    /* vertex at horizontal position xv from anchor; z(x)=a cosh((x-xv)/a)+c */
+    const xv=a*(t-m), c=-a*Math.cosh(m-t);
+    for(let i=0;i<=n;i++){const x=X*i/n;pts.push([x,Math.max(0,a*Math.cosh((x-xv)/a)+c)]);}
+  }
+  pts[pts.length-1]=[X,h];
+  return pts;
+}
+/* ---------- system equilibrium ---------- */
+function lineLayout(n,anchorR,fairleadR){
+  const lines=[];
+  for(let i=0;i<n;i++){
+    const az=(i/n)*2*Math.PI+Math.PI/n; /* azimuth of anchor, rad from +x axis */
+    lines.push({id:'L'+(i+1),azimuth:az,
+      anchor:[anchorR*Math.cos(az),anchorR*Math.sin(az)],
+      fairlead0:[fairleadR*Math.cos(az),fairleadR*Math.sin(az)]});
+  }
+  return lines;
+}
+/* force exerted by all lines on floater at offset [dx,dy] (N), plus per-line detail */
+function mooringForce(params,offset){
+  const lines=lineLayout(params.n,params.anchorR,params.fairleadR);
+  let Fx=0,Fy=0;const detail=[];
+  for(const ln of lines){
+    const fx=ln.fairlead0[0]+offset[0],fy=ln.fairlead0[1]+offset[1];
+    const dx=ln.anchor[0]-fx,dy=ln.anchor[1]-fy;
+    const X=Math.hypot(dx,dy),ux=dx/X,uy=dy/X;
+    const sol=catenarySolve({w:params.w,L:params.L,h:params.h,X,EA:params.EA});
+    Fx+=sol.H*ux;Fy+=sol.H*uy;
+    detail.push({id:ln.id,azimuth:ln.azimuth,anchor:ln.anchor,fairlead:[fx,fy],X,ux,uy,sol});
+  }
+  return {F:[Fx,Fy],detail};
+}
+/* Newton solve offset s.t. mooringForce + Fenv = 0 */
+function solveEquilibrium(params,Fenv){
+  let off=[0,0];
+  const resid=o=>{const r=mooringForce(params,o);return [r.F[0]+Fenv[0],r.F[1]+Fenv[1]];};
+  let R=resid(off),iters=0;
+  const tol=Math.max(1,Math.hypot(Fenv[0],Fenv[1])*1e-9);
+  for(iters=0;iters<60;iters++){
+    if(Math.hypot(R[0],R[1])<tol)break;
+    const eps=0.05;
+    const Rx=resid([off[0]+eps,off[1]]),Ry=resid([off[0],off[1]+eps]);
+    const J=[[ (Rx[0]-R[0])/eps,(Ry[0]-R[0])/eps ],[ (Rx[1]-R[1])/eps,(Ry[1]-R[1])/eps ]];
+    const det=J[0][0]*J[1][1]-J[0][1]*J[1][0];
+    if(!isFinite(det)||Math.abs(det)<1e-9)break;
+    let step=[-( J[1][1]*R[0]-J[0][1]*R[1])/det, -(-J[1][0]*R[0]+J[0][0]*R[1])/det];
+    const maxStep=80,sm=Math.hypot(step[0],step[1]);
+    if(sm>maxStep){step=[step[0]*maxStep/sm,step[1]*maxStep/sm];}
+    /* backtracking line search */
+    let lam=1,improved=false;
+    for(let k=0;k<25;k++){
+      const cand=[off[0]+lam*step[0],off[1]+lam*step[1]];
+      const Rc=resid(cand);
+      if(Math.hypot(Rc[0],Rc[1])<Math.hypot(R[0],R[1])){off=cand;R=Rc;improved=true;break;}
+      lam*=0.5;
+    }
+    if(!improved)break;
+  }
+  const fin=mooringForce(params,off);
+  /* secant stiffness along env direction */
+  const offMag=Math.hypot(off[0],off[1]),envMag=Math.hypot(Fenv[0],Fenv[1]);
+  return {offset:off,offsetMag:offMag,residual:R,residualMag:Math.hypot(R[0],R[1]),
+    detail:fin.detail,iters,stiffness:offMag>0.01?envMag/offMag:null};
+}
+/* ---------- UI ---------- */
+const $=id=>document.getElementById(id);
+const state={elastic:false,result:null,params:null};
+function readParams(){
+  const p={n:+$('nlines').value,anchorR:+$('anchorR').value,fairleadR:30,
+    L:+$('lineL').value,h:+$('depth').value,w:+$('wgt').value*1000,
+    EA:state.elastic?800e6:null,mbl:+$('mbl').value*1000};
+  const envMag=+$('envF').value*1000,dir=+$('envDir').value*D2R;
+  /* compass dir-to -> math axes: x=north=cos, y=east=sin */
+  const Fenv=[envMag*Math.cos(dir),envMag*Math.sin(dir)];
+  $('envFV').textContent=$('envF').value+' kN';$('envDirV').textContent=$('envDir').value+'°';
+  $('depthV').textContent=p.h+' m';$('lineLV').textContent=p.L+' m';
+  $('anchorRV').textContent=p.anchorR+' m';$('wgtV').textContent=(p.w/1000).toFixed(1)+' kN/m';
+  $('mblV').textContent=$('mbl').value+' kN';
+  state.params=p;state.Fenv=Fenv;
+  return {p,Fenv};
+}
+function drawPlan(res){
+  const cv=$('plan');if(!cv||!cv.getContext)return;const ctx=cv.getContext('2d');if(!ctx)return;
+  const W=cv.width,H=cv.height,cx=W/2,cy=H/2;
+  const R=state.params.anchorR,scale=(Math.min(W,H)/2-34)/R;
+  const X=y=>cx+y*scale,Y=x=>cy-x*scale; /* x north up, y east right */
+  ctx.clearRect(0,0,W,H);
+  ctx.strokeStyle='rgba(80,140,190,.25)';ctx.beginPath();ctx.arc(cx,cy,R*scale,0,7);ctx.stroke();
+  ctx.fillStyle='#93aec4';ctx.font='13px sans-serif';ctx.fillText('N ↑',cx+6,18);
+  const maxT=Math.max.apply(null,res.detail.map(d=>d.sol.Ttop));
+  for(const d of res.detail){
+    const load=d.sol.Ttop/state.params.mbl;
+    ctx.strokeStyle=load>0.6?'#ff6b6b':(load>0.35?'#ffb454':'#39c2d7');
+    ctx.lineWidth=1+3*(d.sol.Ttop/maxT);
+    ctx.beginPath();ctx.moveTo(X(d.fairlead[1]),Y(d.fairlead[0]));
+    ctx.lineTo(X(d.anchor[1]),Y(d.anchor[0]));ctx.stroke();
+    ctx.fillStyle='#e8f2fa';ctx.beginPath();ctx.arc(X(d.anchor[1]),Y(d.anchor[0]),4,0,7);ctx.fill();
+    ctx.fillText(d.id,X(d.anchor[1])+6,Y(d.anchor[0])-4);
+  }
+  /* floater hull at offset, original position ghost */
+  function hull(off,style,fill){
+    ctx.save();ctx.translate(X(off[1]),Y(off[0]));ctx.strokeStyle=style;ctx.lineWidth=2;
+    if(fill)ctx.fillStyle=fill;
+    const s=state.params.fairleadR*scale;
+    ctx.beginPath();ctx.rect(-s,-s*1.25,2*s,2.5*s);if(fill)ctx.fill();ctx.stroke();ctx.restore();
+  }
+  hull([0,0],'rgba(147,174,196,.5)',null);
+  hull(res.offset,'#ffb454','rgba(23,58,87,.9)');
+  /* env force arrow */
+  const dir=+$('envDir').value*D2R,len=40+ +$('envF').value/6000*110;
+  ctx.strokeStyle='#51d88a';ctx.fillStyle='#51d88a';ctx.lineWidth=3;
+  const ex=cx+Math.sin(dir)*len,ey=cy-Math.cos(dir)*len;
+  ctx.beginPath();ctx.moveTo(cx-Math.sin(dir)*len,cy+Math.cos(dir)*len);ctx.lineTo(ex,ey);ctx.stroke();
+  ctx.beginPath();ctx.arc(ex,ey,4.5,0,7);ctx.fill();ctx.fillText('F_env',ex+7,ey);
+}
+function drawProfile(d){
+  const cv=$('profile');if(!cv||!cv.getContext)return;const ctx=cv.getContext('2d');if(!ctx)return;
+  const W=cv.width,H=cv.height,p=state.params;
+  ctx.clearRect(0,0,W,H);
+  const pts=catenaryPoints({w:p.w,L:p.L,h:p.h,X:d.X},d.sol,90);
+  const padL=56,padR=30,padT=26,padB=40;
+  const sx=x=>padL+(W-padL-padR)*x/Math.max(d.X,1);
+  const sz=z=>H-padB-(H-padT-padB)*z/(p.h*1.12);
+  /* sea + seabed */
+  ctx.fillStyle='rgba(57,194,215,.13)';ctx.fillRect(padL,sz(p.h),W-padL-padR,sz(0)-sz(p.h));
+  ctx.strokeStyle='#39c2d7';ctx.beginPath();ctx.moveTo(padL,sz(p.h));ctx.lineTo(W-padR,sz(p.h));ctx.stroke();
+  ctx.strokeStyle='#c9a86a';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(padL,sz(0));ctx.lineTo(W-padR,sz(0));ctx.stroke();ctx.lineWidth=1;
+  ctx.fillStyle='#93aec4';ctx.font='12.5px sans-serif';
+  ctx.fillText('海面（導纜孔高 h='+p.h+' m）',padL+4,sz(p.h)-6);
+  ctx.fillText('海床',padL+4,sz(0)+18);
+  ctx.fillText('錨點',sx(0)-12,sz(0)+18);
+  ctx.fillText('導纜孔',sx(d.X)-44,sz(p.h)-6);
+  /* line */
+  ctx.strokeStyle='#ffb454';ctx.lineWidth=2.5;ctx.beginPath();
+  pts.forEach((q,i)=>{const px=sx(q[0]),py=sz(q[1]);i?ctx.lineTo(px,py):ctx.moveTo(px,py);});ctx.stroke();ctx.lineWidth=1;
+  /* touchdown marker */
+  if(d.sol.grounded>0.5&&d.sol.regime==='touchdown'){
+    ctx.fillStyle='#51d88a';ctx.beginPath();ctx.arc(sx(d.sol.grounded),sz(0),5,0,7);ctx.fill();
+    ctx.fillText('觸地點（觸地長 '+d.sol.grounded.toFixed(0)+' m）',sx(d.sol.grounded)-40,sz(0)-10);
+  }
+  $('profNote').textContent=d.id+'：跨距 X='+d.X.toFixed(0)+' m，H='+(d.sol.H/1000).toFixed(0)+' kN，導纜孔張力='+(d.sol.Ttop/1000).toFixed(0)+' kN，入水角（與水平夾角）='+d.sol.angleTop.toFixed(1)+'°，狀態='+
+    ({touchdown:'觸地懸鏈',suspended:'全懸垂',slack:'鬆弛',taut:'幾何拉直（不可行）'}[d.sol.regime])+
+    (state.elastic?'，彈性伸長 '+d.sol.stretch.toFixed(2)+' m':'')+'。';
+}
+function update(){
+  const {p,Fenv}=readParams();
+  const res=solveEquilibrium(p,Fenv);state.result=res;
+  const pre=mooringForce(p,[0,0]).detail[0].sol.H;
+  const maxD=res.detail.reduce((a,b)=>b.sol.Ttop>a.sol.Ttop?b:a);
+  $('kOff').textContent=res.offsetMag.toFixed(1);
+  $('kMaxT').textContent=(maxD.sol.Ttop/1000).toFixed(0);
+  const sf=p.mbl/maxD.sol.Ttop;
+  $('kSF').innerHTML='<span class="'+(sf>=1.67?'ok':(sf>=1.25?'':'warn'))+'">'+sf.toFixed(2)+'</span>';
+  $('kPre').textContent=(pre/1000).toFixed(0);
+  $('kRes').textContent=(res.residualMag/1000).toFixed(3);
+  $('kStiff').textContent=res.stiffness?(res.stiffness/1000).toFixed(1):'–';
+  $('lineBody').innerHTML=res.detail.map(d=>{
+    const u=d.sol.Ttop/p.mbl;
+    return '<tr><td>'+d.id+'</td><td>'+(((d.azimuth/D2R)%360+360)%360).toFixed(0)+'</td><td>'+d.X.toFixed(0)+'</td><td>'+(d.sol.H/1000).toFixed(0)+'</td><td>'+(d.sol.Ttop/1000).toFixed(0)+'</td><td>'+d.sol.grounded.toFixed(0)+'</td><td class="'+(u>0.6?'warn':'')+'">'+(u*100).toFixed(1)+'%</td><td><div class="bar"><i style="width:'+Math.min(100,u*100)+'%"></i></div></td></tr>';
+  }).join('');
+  drawPlan(res);drawProfile(maxD);
+}
+['envF','envDir','depth','lineL','anchorR','wgt','nlines','mbl'].forEach(id=>{
+  $(id).addEventListener('input',update);$(id).addEventListener('change',update);
+});
+document.querySelectorAll('[data-preset]').forEach(b=>b.addEventListener('click',()=>{
+  const v={calm:0,ops:1800,storm:3600,survival:5400}[b.dataset.preset];
+  $('envF').value=v;update();
+}));
+$('btnElastic').addEventListener('click',e=>{state.elastic=!state.elastic;
+  e.target.textContent='軸向彈性 EA：'+(state.elastic?'開':'關');
+  e.target.classList.toggle('on',state.elastic);update();});
+update();
+window.__app={catenarySolve,spanForH,catenaryPoints,lineLayout,mooringForce,solveEquilibrium,state};
+</script>
+</body>
+</html>
